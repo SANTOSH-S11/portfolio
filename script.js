@@ -2,13 +2,15 @@ const $ = s => document.querySelector(s);
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const noise = n => Math.abs(Math.sin(n * 12.9898) * 43758.5453) % 1; // same "random" value every time
 
-// Hero name: letters rise one after another. The label keeps it one word for screen readers.
-const title = $("h1");
-title.setAttribute("aria-label", title.textContent);
-title.innerHTML = [...title.textContent].map((c, i) =>
-  c === " " ? " " : `<span aria-hidden="true" style="animation-delay:${i * 60}ms">${c}</span>`).join("");
+// Headings: letters rise one after another. The label keeps them whole for screen readers.
+document.querySelectorAll("h1, h2").forEach(title => {
+  let n = 0;
+  title.setAttribute("aria-label", title.textContent);
+  title.innerHTML = title.textContent.split(" ").map(word => `<span class="word" aria-hidden="true">${[...word].map(c =>
+    `<span class="letter" style="animation-delay:${n++ * (title.tagName === "H1" ? 60 : 28)}ms">${c}</span>`).join("")}</span>`).join(" ");
+});
 
-// Hero cloud: the same points rearrange into four things I work with.
+// Hero cloud: the same points rearrange into five things I work with.
 // Each shape maps point i of n to [x, y, isOrange], with x and y from -1 to 1.
 const canvas = $("canvas"), ctx = canvas.getContext("2d"), caption = $(".cloud p");
 const count = innerWidth < 821 ? 420 : 760;
@@ -28,6 +30,11 @@ const shapes = [
     return [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, false];
   }],
 ];
+const strokes = [[-.45, -.5, -.95, 0], [-.95, 0, -.45, .5], [.18, -.7, -.18, .7], [.45, -.5, .95, 0], [.95, 0, .45, .5]]; // the lines of </>
+shapes.push(["Clean code", i => {
+  const [x1, y1, x2, y2] = strokes[i % 5], p = noise(i + 61);
+  return [x1 + (x2 - x1) * p + (noise(i + 11) - .5) * .11, y1 + (y2 - y1) * p + (noise(i + 23) - .5) * .11, i % 5 === 2];
+}]);
 const points = Array.from({ length: count }, (_, i) => ({ x: noise(i) * 3 - 1.5, y: noise(i + 50) * 3 - 1.5, pull: 2.2 + noise(i + 7) * 3.5, phase: noise(i + 3) * 6.28 }));
 let width, height, scale, shape = 0, last = 0, seen = true;
 const pointer = { x: 1e4, y: 1e4 };
@@ -69,11 +76,18 @@ resize();
 caption.textContent = shapes[0][0];
 if (!calm) {
   requestAnimationFrame(frame);
-  setInterval(() => {
-    if (!seen || document.hidden) return;
+  const next = () => {
     shape = (shape + 1) % shapes.length;
     caption.textContent = shapes[shape][0];
-  }, 4500);
+  };
+  const turn = () => { if (seen && !document.hidden) next(); };
+  let timer = setInterval(turn, 4500);
+  canvas.addEventListener("click", () => { // burst apart, then form the next shape
+    points.forEach((p, i) => { const a = noise(i + 88) * 6.28, r = .5 + noise(i + 99) * .9; p.x += Math.cos(a) * r; p.y += Math.sin(a) * r; });
+    next();
+    clearInterval(timer);
+    timer = setInterval(turn, 4500);
+  });
   new IntersectionObserver(([e]) => { // stop drawing while the hero is off screen
     const wasSeen = seen;
     seen = e.isIntersecting;
@@ -113,6 +127,18 @@ document.querySelectorAll(".art").forEach(svg => {
   playing.observe(svg);
 });
 
+// Project drawings tilt towards the mouse.
+if (!calm) document.querySelectorAll(".card").forEach(card => {
+  const svg = card.querySelector(".art");
+  card.addEventListener("pointermove", e => {
+    if (e.pointerType !== "mouse") return;
+    const box = card.getBoundingClientRect();
+    svg.style.setProperty("--ry", ((e.clientX - box.left) / box.width - .5) * 16 + "deg");
+    svg.style.setProperty("--rx", (.5 - (e.clientY - box.top) / box.height) * 12 + "deg");
+  });
+  card.addEventListener("pointerleave", () => { svg.style.setProperty("--rx", "0deg"); svg.style.setProperty("--ry", "0deg"); });
+});
+
 // Sections fade up the first time they appear.
 const reveal = new IntersectionObserver(list => list.forEach(e => {
   if (!e.isIntersecting) return;
@@ -121,11 +147,16 @@ const reveal = new IntersectionObserver(list => list.forEach(e => {
 }), { rootMargin: "0px 0px -8% 0px" });
 document.querySelectorAll(".reveal").forEach(el => reveal.observe(el));
 
-// The timeline fills in as you scroll past each job.
-const timeline = $(".timeline");
+// On scroll: the timeline fills in, the top bar shows how far you have read, and the menu marks the section.
+const timeline = $(".timeline"), bar = $(".progress");
+const links = [...document.querySelectorAll("nav a")];
 function fill() {
   const box = timeline.getBoundingClientRect(), line = innerHeight * .6;
   timeline.style.setProperty("--progress", Math.min(1, Math.max(0, (line - box.top) / box.height)));
+  const end = document.documentElement.scrollHeight - innerHeight;
+  bar.style.setProperty("--read", end > 0 ? scrollY / end : 0);
+  const current = scrollY >= end - 2 ? links.at(-1) : links.filter(a => $(a.hash).getBoundingClientRect().top < innerHeight * .4).at(-1);
+  links.forEach(a => a === current ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current"));
   [...timeline.children].forEach(li => li.classList.toggle("reached", li.offsetTop + box.top < line));
 }
 addEventListener("scroll", fill, { passive: true });
