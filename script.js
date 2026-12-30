@@ -49,6 +49,7 @@ function resize() {
 }
 function draw(now, dt) {
   const t = now / 1000, target = shapes[shape][1], size = Math.max(1.7, scale * step * .3);
+  const blue = new Path2D(), orange = new Path2D(); // one fill per colour is much cheaper than one per dot
   ctx.clearRect(0, 0, width, height);
   points.forEach((p, i) => {
     const [x, y, hot] = target(i, t);
@@ -59,11 +60,14 @@ function draw(now, dt) {
     let py = height / 2 + (p.y + (calm ? 0 : Math.cos(t * 1.3 + p.phase) * .012)) * scale;
     const dx = px - pointer.x, dy = py - pointer.y, d = Math.hypot(dx, dy) || 1;
     if (d < 90) { const push = (90 - d) * .55; px += dx / d * push; py += dy / d * push; }
-    ctx.fillStyle = hot ? "#ff8a5c" : "#8f9cff";
-    ctx.beginPath();
-    ctx.arc(px, py, size, 0, 6.29);
-    ctx.fill();
+    const path = hot ? orange : blue;
+    path.moveTo(px + size, py);
+    path.arc(px, py, size, 0, 6.29);
   });
+  ctx.fillStyle = "#8f9cff";
+  ctx.fill(blue);
+  ctx.fillStyle = "#ff8a5c";
+  ctx.fill(orange);
 }
 function frame(now) {
   if (!seen) return;
@@ -122,6 +126,7 @@ const art = {
   chatbot: () => rect(0, 6, 230, 50, "say", "--d:0s", 16) + rect(150, 72, 250, 50, "say hot", "--d:.7s", 16) + rect(0, 138, 170, 50, "say", "--d:1.4s", 16) + rect(200, 204, 200, 50, "say hot", "--d:2.1s", 16),
 };
 const playing = new IntersectionObserver(list => list.forEach(e => e.target.classList.toggle("play", e.isIntersecting)));
+playing.observe($(".strip"));
 document.querySelectorAll(".art").forEach(svg => {
   svg.innerHTML = art[svg.dataset.art]();
   playing.observe(svg);
@@ -150,15 +155,112 @@ document.querySelectorAll(".reveal").forEach(el => reveal.observe(el));
 // On scroll: the timeline fills in, the top bar shows how far you have read, and the menu marks the section.
 const timeline = $(".timeline"), bar = $(".progress");
 const links = [...document.querySelectorAll("nav a")];
+const jobs = [...timeline.children], sections = links.map(a => $(a.hash));
 function fill() {
+  // Read every position first, then change styles, so the browser lays out the page once.
   const box = timeline.getBoundingClientRect(), line = innerHeight * .6;
-  timeline.style.setProperty("--progress", Math.min(1, Math.max(0, (line - box.top) / box.height)));
   const end = document.documentElement.scrollHeight - innerHeight;
+  const current = scrollY >= end - 2 ? links.length - 1 : sections.findLastIndex(s => s.getBoundingClientRect().top < innerHeight * .4);
+  const reached = jobs.map(li => li.offsetTop + box.top < line);
+  timeline.style.setProperty("--progress", Math.min(1, Math.max(0, (line - box.top) / box.height)));
   bar.style.setProperty("--read", end > 0 ? scrollY / end : 0);
-  const current = scrollY >= end - 2 ? links.at(-1) : links.filter(a => $(a.hash).getBoundingClientRect().top < innerHeight * .4).at(-1);
-  links.forEach(a => a === current ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current"));
-  [...timeline.children].forEach(li => li.classList.toggle("reached", li.offsetTop + box.top < line));
+  links.forEach((a, i) => i === current ? a.setAttribute("aria-current", "true") : a.removeAttribute("aria-current"));
+  jobs.forEach((li, i) => li.classList.toggle("reached", reached[i]));
 }
 addEventListener("scroll", fill, { passive: true });
 addEventListener("resize", fill);
 fill();
+
+// Footer: a sea of dots. Moving the mouse lifts them, clicking sends out a ripple.
+const sea = $(".waves"), sctx = sea.getContext("2d"), gap = 26;
+const mouse = { x: 1e4, y: 1e4 };
+let ripples = [], seaSeen = false;
+function drawSea(now) {
+  const w = sea.clientWidth, h = sea.clientHeight, t = now / 1000;
+  sctx.clearRect(0, 0, w, h);
+  sctx.fillStyle = "#6f7ff5";
+  sctx.beginPath();
+  ripples = ripples.filter(r => now - r.start < 2500);
+  for (let x = gap / 2; x < w; x += gap) for (let y = gap / 2; y < h; y += gap) {
+    let lift = Math.sin(x * .012 + t) * Math.cos(y * .018 + t * .8);
+    lift += 2.5 * Math.max(0, 1 - Math.hypot(x - mouse.x, y - mouse.y) / 130);
+    for (const r of ripples) {
+      const age = (now - r.start) / 1000, off = Math.hypot(x - r.x, y - r.y) - age * 420;
+      lift += 4 * Math.exp(-off * off / 1800) * (1 - age / 2.5);
+    }
+    const r = Math.max(.6, 1.5 + lift * .9);
+    sctx.moveTo(x + r, y - lift * 5);
+    sctx.arc(x, y - lift * 5, r, 0, 6.29);
+  }
+  sctx.fill();
+}
+function seaFrame(now) {
+  if (!seaSeen) return;
+  drawSea(now);
+  requestAnimationFrame(seaFrame);
+}
+new ResizeObserver(() => {
+  const ratio = Math.min(devicePixelRatio, 2);
+  sea.width = sea.clientWidth * ratio;
+  sea.height = sea.clientHeight * ratio;
+  sctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  drawSea(performance.now());
+}).observe(sea);
+
+if (!calm) {
+  new IntersectionObserver(([e]) => {
+    const was = seaSeen;
+    seaSeen = e.isIntersecting;
+    if (seaSeen && !was) requestAnimationFrame(seaFrame);
+  }).observe(sea);
+  sea.addEventListener("pointermove", e => { mouse.x = e.offsetX; mouse.y = e.offsetY; });
+  sea.addEventListener("pointerleave", () => mouse.x = mouse.y = 1e4);
+  sea.addEventListener("click", e => ripples.push({ x: e.offsetX, y: e.offsetY, start: performance.now() }));
+
+  // A soft light follows the mouse, and letters of the name lift as it passes.
+  const glow = document.createElement("div"), heading = $("h1"), letters = [...document.querySelectorAll("h1 .letter")];
+  glow.className = "glow";
+  glow.hidden = true;
+  document.body.append(glow);
+  addEventListener("pointermove", e => {
+    if (e.pointerType !== "mouse") return;
+    glow.hidden = false;
+    glow.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+  });
+  heading.addEventListener("pointermove", e => {
+    if (e.pointerType !== "mouse") return;
+    letters.forEach(l => {
+      const near = Math.max(0, 1 - Math.abs(e.pageX - heading.offsetLeft - l.offsetLeft - l.offsetWidth / 2) / 170);
+      l.style.transform = `translateY(${-near * 16}%) rotate(${near * -5}deg)`;
+      l.style.color = near > .6 ? "var(--hot)" : "";
+    });
+  });
+  heading.addEventListener("pointerleave", () => letters.forEach(l => l.style.transform = l.style.color = ""));
+
+  // Buttons lean towards the mouse.
+  document.querySelectorAll(".button").forEach(b => {
+    b.addEventListener("pointermove", e => {
+      if (e.pointerType !== "mouse") return;
+      b.style.setProperty("--mx", (e.pageX - b.offsetLeft - b.offsetWidth / 2) * .08 + "px");
+      b.style.setProperty("--my", (e.pageY - b.offsetTop - b.offsetHeight / 2) * .35 + "px");
+    });
+    b.addEventListener("pointerleave", () => { b.style.setProperty("--mx", "0px"); b.style.setProperty("--my", "0px"); });
+  });
+
+  // The technology strip speeds up and leans with fast scrolling, then settles.
+  const strip = $(".strip"), slides = [...strip.children].map(d => d.getAnimations()[0]).filter(Boolean);
+  let lastY = scrollY, speed = 0, settling = false;
+  const settle = () => {
+    speed *= .92;
+    settling = Math.abs(speed) > .1;
+    if (!settling) speed = 0;
+    slides.forEach(a => a.playbackRate = 1 + Math.abs(speed) * .15);
+    strip.style.setProperty("--lean", -speed * .5 + "deg");
+    if (settling) requestAnimationFrame(settle);
+  };
+  addEventListener("scroll", () => {
+    speed = Math.max(-40, Math.min(40, speed + (scrollY - lastY) * .12));
+    lastY = scrollY;
+    if (!settling) { settling = true; requestAnimationFrame(settle); }
+  }, { passive: true });
+}
